@@ -40,19 +40,31 @@ is_plan_limited_rulesets_error() {
 gh api --paginate 'user/repos?affiliation=owner&per_page=100' \
   --jq '.[] | select(.archived == false) | "\(.full_name)\t\(.private)"' |
 while IFS=$'\t' read -r repo is_private; do
-  allow_squash_merge=$(gh api "repos/$repo" --jq '.allow_squash_merge')
+  repo_merge_flags=$(
+    gh api "repos/$repo" --jq '"\(.allow_squash_merge)\t\(.allow_merge_commit)"'
+  )
+  IFS=$'\t' read -r allow_squash_merge allow_merge_commit <<< "$repo_merge_flags"
 
+  patch_args=(
+    -F allow_update_branch=true
+    -F delete_branch_on_merge=true
+  )
   if [[ "$allow_squash_merge" == true ]]; then
-    gh api --method PATCH "repos/$repo" \
-      -f squash_merge_commit_title=PR_TITLE \
-      -f squash_merge_commit_message=PR_BODY \
-      -F allow_update_branch=true \
-      --jq '"\(.full_name): squash merge = \(.squash_merge_commit_title), \(.squash_merge_commit_message); allow_update_branch = \(.allow_update_branch)"'
-  else
-    gh api --method PATCH "repos/$repo" \
-      -F allow_update_branch=true \
-      --jq '"\(.full_name): squash merge disabled; allow_update_branch = \(.allow_update_branch)"'
+    patch_args+=(
+      -f squash_merge_commit_title=PR_TITLE
+      -f squash_merge_commit_message=PR_BODY
+    )
   fi
+  if [[ "$allow_merge_commit" == true ]]; then
+    patch_args+=(
+      -f merge_commit_title=PR_TITLE
+      -f merge_commit_message=PR_BODY
+    )
+  fi
+
+  gh api --method PATCH "repos/$repo" \
+    "${patch_args[@]}" \
+    --jq '"\(.full_name): squash merge = \(if .allow_squash_merge then "\(.squash_merge_commit_title), \(.squash_merge_commit_message)" else "disabled" end); merge commit = \(if .allow_merge_commit then "\(.merge_commit_title), \(.merge_commit_message)" else "disabled" end); allow_update_branch = \(.allow_update_branch); delete_branch_on_merge = \(.delete_branch_on_merge)"'
 
   if ! existing_ruleset_id=$(
     gh api --paginate "repos/$repo/rulesets?per_page=100" \
